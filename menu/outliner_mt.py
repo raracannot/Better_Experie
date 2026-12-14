@@ -18,7 +18,10 @@ class BETTER_EXPERIE_MT_outliner_submenu(bpy.types.Menu):
         layout.operator("better_experie.collection_to_instance", text="打包为实例", icon='GROUP')
         layout.operator("better_experie.instance_to_collection", text="实例解包为集合", icon='OUTLINER_COLLECTION')
         layout.menu("BETTER_EXPERIE_MT_collection_instance_settings", icon='PIVOT_CURSOR')
-     
+        
+        if getattr(bpy.types, "CollectionObject", None) is not None:
+            layout.separator()
+            layout.operator("better_experie.outliner_sort_selected", text="重排序所选对象", icon='SORT_ASC')
 
 def draw_outliner_submenu(self, context):
     layout = self.layout

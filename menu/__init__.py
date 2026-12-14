@@ -1,11 +1,12 @@
-﻿
+
 import bpy
 import importlib
 
 MODULE_NAMES = [
     "blender_mt_custom",
     "view3d_nonmanifold_mt",
-    
+    "view3d_transform_mt",
+
     "developer_tools_pt",
     
     "filebrowser_mt",

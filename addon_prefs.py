@@ -264,7 +264,7 @@ class BetterExperie_Preferences(bpy.types.AddonPreferences):
                 if self.show_debug:
                     column.operator("better_experie.reload_addon", text="刷新插件")
                 column.prop(self, "console_multilang_fix") #修复多语言
-            
+
         elif self.preferences_panel_selection == 'HOTKEYS':
             draw_hotkey_panel(layout, context)
 

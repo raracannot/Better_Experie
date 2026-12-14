@@ -959,12 +959,12 @@ class BetterExperie_OT_LightLinkingCopyToOther(bpy.types.Operator):
                       "默认两边共用同一个集合；按住 Alt 点击则复制一份独立集合")
     bl_options = {"REGISTER", "UNDO"}
 
-    direction: EnumProperty(
+    link_type: EnumProperty(
         items=[
-            ("LIGHT_TO_SHADOW", "灯光 → 阴影", "把灯光链接复制给阴影链接"),
-            ("SHADOW_TO_LIGHT", "阴影 → 灯光", "把阴影链接复制给灯光链接"),
+            ("LIGHT", "灯光 → 阴影", "把灯光链接复制给阴影链接"),
+            ("SHADOW", "阴影 → 灯光", "把阴影链接复制给灯光链接"),
         ],
-        default="LIGHT_TO_SHADOW",
+        default="LIGHT",
     )
     make_copy: BoolProperty(
         name="独立副本",
@@ -980,8 +980,8 @@ class BetterExperie_OT_LightLinkingCopyToOther(bpy.types.Operator):
         return self.execute(context)
 
     def execute(self, context):
-        src_type = "LIGHT" if self.direction == "LIGHT_TO_SHADOW" else "SHADOW"
-        dst_type = "SHADOW" if self.direction == "LIGHT_TO_SHADOW" else "LIGHT"
+        src_type = "LIGHT" if self.link_type == "LIGHT" else "SHADOW"
+        dst_type = "SHADOW" if self.link_type == "LIGHT" else "LIGHT"
 
         targets = list(context.selected_objects) or ([context.object] if context.object else [])
         if not targets:
@@ -1042,6 +1042,8 @@ def _draw_light_linking_panel(layout, context, link_type):
         text="" if link_type == "LIGHT" else "",
         icon="SORT_ASC" if link_type == "LIGHT" else "SORT_DESC",
     )
+    op.link_type = link_type
+    
     
     op = row.operator("better_experie.light_linking_smart_convert_mode", text="切换为包含模式", icon=include_icon)
     op.link_type = link_type

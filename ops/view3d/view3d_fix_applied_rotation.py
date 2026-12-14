@@ -1,19 +1,15 @@
 # 修复应用后的旋转
 
-import time
 import bpy
-import gpu
 import numpy as np
 import bmesh
-from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
+
+from ...utils.axis_preview import show as show_axis
 
 
 _AXIS_SCALE = 1.2
 _AXIS_TIMEOUT = 1.0
-_axis_anim_data = []
-_axis_anim_handler = None
-_axis_anim_timer_active = False
 
 
 def compute_obb_orientation(vertices_np):
@@ -178,88 +174,8 @@ def get_obb_orientation_normal_local(obj):
 
 
 def _show_axis_animation(matrices):
-    global _axis_anim_data
-    now = time.time()
-    for m in matrices:
-        _axis_anim_data.append((m, now))
-    _ensure_axis_anim_running()
-
-
-def _ensure_axis_anim_running():
-    global _axis_anim_handler, _axis_anim_timer_active
-
-    if _axis_anim_handler is None:
-        def draw():
-            _draw_axis_animations()
-        _axis_anim_handler = bpy.types.SpaceView3D.draw_handler_add(
-            draw, (), 'WINDOW', 'POST_VIEW')
-
-    if not _axis_anim_timer_active:
-        _axis_anim_timer_active = True
-        if not bpy.app.timers.is_registered(_axis_anim_timer):
-            bpy.app.timers.register(_axis_anim_timer, first_interval=0.03, persistent=True)
-
-
-def _draw_axis_animations():
-    global _axis_anim_data
-    if not _axis_anim_data:
-        return
-
-    now = time.time()
-    remaining = []
-
-    gpu.state.blend_set('ALPHA')
-    gpu.state.depth_test_set('LESS_EQUAL')
-    gpu.state.line_width_set(2.0)
-
-    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
-
-    colors = [
-        (1.0, 0.25, 0.25),  # X red
-        (0.25, 1.0, 0.25),  # Y green
-        (0.2, 0.6, 1.0),    # Z blue
-    ]
-
-    for matrix, start_time in _axis_anim_data:
-        elapsed = now - start_time
-        if elapsed >= _AXIS_TIMEOUT:
-            continue
-        remaining.append((matrix, start_time))
-
-        alpha = 1.0 - elapsed / _AXIS_TIMEOUT
-
-        origin = matrix.translation
-        for i in range(3):
-            tip = matrix @ Vector([_AXIS_SCALE if j == i else 0 for j in range(3)])
-            color = (*colors[i], alpha)
-
-            batch = batch_for_shader(shader, 'LINES', {
-                "pos": [(origin.x, origin.y, origin.z),
-                        (tip.x, tip.y, tip.z)]
-            })
-            shader.bind()
-            shader.uniform_float("color", color)
-            batch.draw(shader)
-
-    _axis_anim_data = remaining
-
-    if not _axis_anim_data:
-        _stop_axis_anim()
-
-
-def _axis_anim_timer():
-    for area in bpy.context.screen.areas:
-        if area.type == 'VIEW_3D':
-            area.tag_redraw()
-    if _axis_anim_data:
-        return 0.03
-    return None
-
-
-def _stop_axis_anim():
-    global _axis_anim_handler, _axis_anim_timer_active
-    _axis_anim_data.clear()
-    _axis_anim_timer_active = False
+    """在物体位置画三轴并淡出（handler / 计时器 / 淡出由 utils.axis_preview 统一管理）。"""
+    show_axis(matrices, scale=_AXIS_SCALE, duration=_AXIS_TIMEOUT, width=2.0)
 
 
 class BetterExperie_OT_FixAppliedRotation(bpy.types.Operator):
@@ -395,13 +311,5 @@ def register():
 
 
 def unregister():
-    global _axis_anim_handler, _axis_anim_timer_active
-    _axis_anim_data.clear()
-    if _axis_anim_handler:
-        bpy.types.SpaceView3D.draw_handler_remove(_axis_anim_handler, 'WINDOW')
-        _axis_anim_handler = None
-    if bpy.app.timers.is_registered(_axis_anim_timer):
-        bpy.app.timers.unregister(_axis_anim_timer)
-    _axis_anim_timer_active = False
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

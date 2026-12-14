@@ -5,6 +5,9 @@ import importlib
 
 MODULE_NAMES = [
     "view3d_cursor_to_selected",
+    "view3d_origin_cursor",  # 原 origin_cursor：原点到游标饼菜单的 17 个操作符
+    "view3d_mesh_three_point_align",  # 三点对齐（原 Big_tools）
+    "view3d_edit_mirror",  # 编辑模式镜像
     "view3d_edit_bbox",
     "view3d_fix_applied_rotation",
     "view3d_obj_fix_rotation_by_face",

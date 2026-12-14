@@ -36,15 +36,18 @@ class BetterExperie_OT_MaterialColorClear(bpy.types.Operator):
     target_scope: bpy.props.EnumProperty(
         items=[('SELECTED', "选中", ""), ('ALL', "全部", "")],
         default='SELECTED', options={'HIDDEN'})
-
+    clear_color: bpy.props.FloatVectorProperty(
+        name="重置颜色为", subtype='COLOR', size=4, min=0.0, max=1.0,
+        default=(1.0, 1.0, 1.0, 1.0))
+        
     def invoke(self, context, event):
         _read_scope(self, event)
-        return self.execute(context)
+        return context.window_manager.invoke_props_dialog(self, width=300)
 
     def execute(self, context):
         materials = _resolve_materials(self, context)
         for mat in materials:
-            mat.diffuse_color = (1.0, 1.0, 1.0, 1.0)
+            mat.diffuse_color = self.clear_color
         self.report({'INFO'}, f"已清理 {len(materials)} 个材质颜色")
         return {'FINISHED'}
 

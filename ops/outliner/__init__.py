@@ -8,6 +8,7 @@ MODULE_NAMES = [
     "outliner_create_empty_group",
     "outliner_collection_instance",
     "outliner_empty_and_lock",
+    "outliner_sort",
 ]
 # 动态导入所有模块
 ops_module_list = [importlib.import_module(f".{name}", __package__) for name in MODULE_NAMES]

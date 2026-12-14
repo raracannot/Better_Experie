@@ -168,18 +168,6 @@ def force_custom_sort(context):
     return changed
 
 
-def draw_outliner_sort(self, context):
-    """大纲右键菜单入口"""
-    if not has_custom_sort():
-        return
-    selected = [obj for obj in context.selected_objects if obj is not None]
-    if len(selected) < 2:
-        return
-    layout = self.layout
-    layout.separator()
-    layout.operator("better_experie.outliner_sort_selected", icon="SORT_ASC")
-
-
 class BetterExperie_OT_OutlinerSortSelected(bpy.types.Operator):
     bl_idname = "better_experie.outliner_sort_selected"
     bl_label = "重排序所选对象"

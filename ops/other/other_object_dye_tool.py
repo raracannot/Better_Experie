@@ -74,15 +74,19 @@ class BetterExperie_OT_ObjectColorClear(bpy.types.Operator):
     target_scope: bpy.props.EnumProperty(
         items=[('SELECTED', "选中", ""), ('ALL', "全部", "")],
         default='SELECTED', options={'HIDDEN'})
-
+    clear_color: bpy.props.FloatVectorProperty(
+        name="重置颜色为", subtype='COLOR', size=4, min=0.0, max=1.0,
+        default=(1.0, 1.0, 1.0, 1.0))
+        
     def invoke(self, context, event):
         _read_scope(self, event)
-        return self.execute(context)
+        return context.window_manager.invoke_props_dialog(self, width=300)
+        # return self.execute(context)
 
     def execute(self, context):
         targets = _resolve_targets(self, context)
         for obj in targets:
-            obj.color = (1.0, 1.0, 1.0, 1.0)
+            obj.color = self.clear_color
         self.report({'INFO'}, f"已清理 {len(targets)} 个物体颜色")
         return {'FINISHED'}
 
@@ -108,7 +112,6 @@ class BetterExperie_OT_ObjectColorRandom(bpy.types.Operator):
         col = layout.column(align=True)
         col.prop(self, "color_count")
         col.prop(self, "hue_only")
-
 
     def invoke(self, context, event):
         _read_scope(self, event)

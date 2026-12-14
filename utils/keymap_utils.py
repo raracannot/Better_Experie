@@ -40,22 +40,110 @@ HOTKEY_CONFIGS = (
         "ctrl": True,
         "shift": True,
     },
+    {
+        # 原 origin_cursor 的 Shift+S 饼菜单。默认不启用（与上面几条一致），
+        # 用户可在偏好设置的「快捷键」页勾选后使用。
+        "label": "原点和游标饼菜单",
+        "idname": "wm.call_menu_pie",
+        "km": "3D View Generic",
+        "type": "S",
+        "value": "PRESS",
+        "shift": True,
+        "props": {"name": "BETTER_EXPERIE_MT_origin_cursor_pie"},
+    },
 )
 
 # 记录 addon keyconfig 中已注册的 (keymap, keymap_item)，用于注销时精确清理
 addon_keymaps = []
 
 
+def _keymap_space_type(name):
+    """取同名内置 keymap 的 space_type。
+
+    addon keyconfig 里没有这个 keymap 时，必须按内置的定义来建，
+    否则 'EMPTY' 会让快捷键在所有编辑器里都生效。
+    """
+    default = bpy.context.window_manager.keyconfigs.default.keymaps.get(name)
+    if default is not None:
+        return default.space_type
+    return 'EMPTY'
+
+
+def _kmi_belongs(kmi, cfg):
+    """按 idname + 自定义属性判断「是不是本插件的这一条」（忽略键位，容忍用户改键）。"""
+    if kmi.idname != cfg["idname"]:
+        return False
+    props = cfg.get("props")
+    if props:
+        for key, value in props.items():
+            try:
+                if getattr(kmi.properties, key, None) != value:
+                    return False
+            except Exception:
+                return False
+    return True
+
+
+def _kmi_matches(kmi, cfg):
+    """按 idname + 属性 + 键位精确匹配某条配置。"""
+    if not _kmi_belongs(kmi, cfg):
+        return False
+    return (kmi.type, bool(kmi.ctrl), bool(kmi.shift), bool(kmi.alt)) == (
+        cfg["type"],
+        cfg.get("ctrl", False),
+        cfg.get("shift", False),
+        cfg.get("alt", False),
+    )
+
+
+def _purge_keyconfig(kc, cfg, keep_first):
+    """清理一条配置在某个 keyconfig 里的项，返回移除数量。
+
+    addon keyconfig 传 keep_first=False：全部清掉随后重建，避免热重载累积；
+    user keyconfig 传 keep_first=True：保留第一条（用户可能改过键位），只去重。
+    """
+    if kc is None:
+        return 0
+    km = kc.keymaps.get(cfg["km"])
+    if km is None:
+        return 0
+
+    removed = 0
+    kept = False
+    for kmi in list(km.keymap_items):
+        if not _kmi_matches(kmi, cfg):
+            continue
+        if keep_first and not kept:
+            kept = True
+            continue
+        try:
+            km.keymap_items.remove(kmi)
+            removed += 1
+        except Exception:
+            pass
+    return removed
+
+
 def register_keymap():
-    """向 addon keyconfig 注册快捷键，默认 active=False（仅注册不启用）"""
+    """向 addon keyconfig 注册快捷键，默认 active=False（仅注册不启用）。
+
+    注册前会清掉同名旧项：热重载时 addon_keymaps 列表会被重置，历史项找不回来，
+    不清理的话每刷新一次就多一条（实测会累积到 5~8 份）。
+    """
     kc = bpy.context.window_manager.keyconfigs.addon
     if not kc:
         return
+    user_kc = bpy.context.window_manager.keyconfigs.user
+
     for cfg in HOTKEY_CONFIGS:
         try:
+            _purge_keyconfig(kc, cfg, keep_first=False)
+            if user_kc is not None:
+                _purge_keyconfig(user_kc, cfg, keep_first=True)
+
             km = kc.keymaps.get(cfg["km"])
             if not km:
-                km = kc.keymaps.new(cfg["km"], space_type='EMPTY')
+                km = kc.keymaps.new(cfg["km"], space_type=_keymap_space_type(cfg["km"]))
             kmi = km.keymap_items.new(
                 cfg["idname"],
                 cfg["type"],
@@ -64,6 +152,10 @@ def register_keymap():
                 shift=cfg.get("shift", False),
                 alt=cfg.get("alt", False),
             )
+            props = cfg.get("props")
+            if props:
+                for key, value in props.items():
+                    setattr(kmi.properties, key, value)
             kmi.active = False  # 默认仅注册不启用
             addon_keymaps.append((km, kmi))
         except Exception as e:
@@ -138,7 +230,7 @@ def draw_hotkey_panel(layout, context):
         draw_kc, draw_km = kc, km
         if km:
             for kmi in km.keymap_items:
-                if kmi.idname == cfg["idname"]:
+                if _kmi_belongs(kmi, cfg):
                     kmi_found = kmi
                     break
         if kmi_found is None:
@@ -147,7 +239,7 @@ def draw_hotkey_panel(layout, context):
             km_addon = kc_addon.keymaps.get(cfg["km"]) if kc_addon else None
             if km_addon:
                 for kmi in km_addon.keymap_items:
-                    if kmi.idname == cfg["idname"]:
+                    if _kmi_belongs(kmi, cfg):
                         kmi_found = kmi
                         draw_kc, draw_km = kc_addon, km_addon
                         break
@@ -166,6 +258,8 @@ class BetterExperie_OT_RestoreHotkey(bpy.types.Operator):
     bl_options = {'REGISTER'}
 
     def execute(self, context):
+        # 注意：只删属于本插件配置的项。饼菜单那条的 idname 是 wm.call_menu_pie，
+        # 按 idname 一刀切会连别的插件的饼一起删掉。
         kc_addon = context.window_manager.keyconfigs.addon
         if kc_addon:
             for cfg in HOTKEY_CONFIGS:
@@ -173,7 +267,7 @@ class BetterExperie_OT_RestoreHotkey(bpy.types.Operator):
                 if not km:
                     continue
                 for kmi in list(km.keymap_items):
-                    if kmi.idname == cfg["idname"]:
+                    if _kmi_belongs(kmi, cfg):
                         try:
                             km.keymap_items.remove(kmi)
                         except Exception:
@@ -185,7 +279,7 @@ class BetterExperie_OT_RestoreHotkey(bpy.types.Operator):
                 if not km:
                     continue
                 for kmi in list(km.keymap_items):
-                    if kmi.idname == cfg["idname"]:
+                    if _kmi_belongs(kmi, cfg):
                         try:
                             km.keymap_items.remove(kmi)
                         except Exception:

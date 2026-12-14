@@ -69,6 +69,20 @@ def _get_selected_points(context):
                 points.append(obj.matrix_world @ pt.co_deform.copy())
         return points, None
 
+    if mode == 'POSE':
+        # 姿态模式：取选中骨骼的骨头世界坐标。调用方会用「只搬位置、不改朝向」处理，
+        # 因为骨骼朝向由 pose matrix 决定，拿点集算法线没有意义。
+        obj = context.pose_object or context.active_object
+        if not obj or obj.type != 'ARMATURE':
+            return points, None
+        for pose_bone in obj.pose.bones:
+            selected = getattr(pose_bone, "select", None)
+            if selected is None:
+                selected = getattr(getattr(pose_bone, "bone", None), "select", False)
+            if selected:
+                points.append(obj.matrix_world @ pose_bone.matrix.translation)
+        return points, None
+
     return points, None
 
 
@@ -136,14 +150,15 @@ class BetterExperie_OT_CursorToSelected(bpy.types.Operator):
         center = sum(points, Vector((0, 0, 0))) / len(points)
         context.scene.cursor.location = center
 
-        if single_rot is not None:
-            context.scene.cursor.rotation_mode = 'QUATERNION'
-            context.scene.cursor.rotation_quaternion = single_rot
-        else:
-            euler, mode = _compute_cursor_rotation(points)
-            if euler is not None:
-                context.scene.cursor.rotation_mode = mode
-                context.scene.cursor.rotation_euler = euler
+        if context.mode != 'POSE':
+            if single_rot is not None:
+                context.scene.cursor.rotation_mode = 'QUATERNION'
+                context.scene.cursor.rotation_quaternion = single_rot
+            else:
+                euler, mode = _compute_cursor_rotation(points)
+                if euler is not None:
+                    context.scene.cursor.rotation_mode = mode
+                    context.scene.cursor.rotation_euler = euler
 
         self.report({'INFO'}, f"游标已移至 {len(points)} 个元素的中心")
         return {'FINISHED'}

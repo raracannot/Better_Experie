@@ -1,9 +1,6 @@
 # 镜像选中的物体对象
 
 import bpy
-import gpu
-import time
-from gpu_extras.batch import batch_for_shader
 from bpy.types import Operator
 from mathutils import Matrix, Vector
 
@@ -16,87 +13,18 @@ def _get_region_rv3d(context):
     return region, rv3d
 
 
-class MirrorVisualizer:
-    _handler = None
-    _timer = None
-    _start_time = 0.0
-    _duration = 1.5
-    _pivot = Vector()
-    _rot = Matrix()
-    _axis = '0'
+def show_axis_feedback(pivot, rot, axis):
+    """镜像后画三轴坐标轴并淡出（handler / 淡出由 utils.axis_preview 统一管理）。
 
-    @classmethod
-    def start(cls, context, pivot, rot, axis):
-        cls.stop()
-        cls._start_time = time.time()
-        cls._pivot = pivot.copy()
-        cls._rot = rot.copy()
-        cls._axis = axis
-        cls._handler = bpy.types.SpaceView3D.draw_handler_add(
-            cls.draw, (context,), 'WINDOW', 'POST_VIEW'
-        )
-        cls._timer = bpy.app.timers.register(cls.tag_redraw)
+    pivot  轴心位置
+    rot    坐标系朝向（4x4）
+    axis   镜像轴 '0'/'1'/'2'，对应轴高亮，其余压暗
+    """
+    from ...utils.axis_preview import show
 
-    @classmethod
-    def stop(cls):
-        if cls._handler:
-            bpy.types.SpaceView3D.draw_handler_remove(cls._handler, 'WINDOW')
-            cls._handler = None
-        if cls._timer and bpy.app.timers.is_registered(cls.tag_redraw):
-            bpy.app.timers.unregister(cls.tag_redraw)
-            cls._timer = None
-
-    @classmethod
-    def tag_redraw(cls):
-        if time.time() - cls._start_time > cls._duration:
-            cls.stop()
-            return None
-        for window in bpy.context.window_manager.windows:
-            for area in window.screen.areas:
-                if area.type == 'VIEW_3D':
-                    area.tag_redraw()
-        return 0.03
-
-    @classmethod
-    def draw(cls, context):
-        elapsed = time.time() - cls._start_time
-        if elapsed > cls._duration:
-            return
-
-        t = elapsed / cls._duration
-        alpha = (1.0 - t) * 0.9
-
-        gpu.state.blend_set('ALPHA')
-        gpu.state.line_width_set(3.0)
-
-        size = 2.0
-        center = cls._pivot
-        rot_mat = cls._rot.to_3x3()
-
-        x_end = center + rot_mat @ Vector((size, 0, 0))
-        y_end = center + rot_mat @ Vector((0, size, 0))
-        z_end = center + rot_mat @ Vector((0, 0, size))
-
-        x_start = center - rot_mat @ Vector((size, 0, 0))
-        y_start = center - rot_mat @ Vector((0, size, 0))
-        z_start = center - rot_mat @ Vector((0, 0, size))
-
-        coords = [x_start, x_end, y_start, y_end, z_start, z_end]
-
-        c_x = (1.0, 0.2, 0.2, alpha if cls._axis == '0' else alpha * 0.15)
-        c_y = (0.2, 1.0, 0.2, alpha if cls._axis == '1' else alpha * 0.15)
-        c_z = (0.2, 0.5, 1.0, alpha if cls._axis == '2' else alpha * 0.15)
-
-        colors = [c_x, c_x, c_y, c_y, c_z, c_z]
-
-        shader = gpu.shader.from_builtin('SMOOTH_COLOR')
-        batch = batch_for_shader(shader, 'LINES', {"pos": coords, "color": colors})
-
-        shader.bind()
-        batch.draw(shader)
-
-        gpu.state.blend_set('NONE')
-        gpu.state.line_width_set(1.0)
+    show([Matrix.Translation(pivot) @ rot],
+         scale=2.0, duration=1.5, width=3.0,
+         both_directions=True, highlight_axis=int(axis))
 
 
 class BetterExperie_OT_ObjectMirror(Operator):
@@ -231,7 +159,7 @@ class BetterExperie_OT_ObjectMirror(Operator):
         elif self.pivot_point == 'CURSOR':
             pivot_loc = context.scene.cursor.location
 
-        MirrorVisualizer.start(context, pivot_loc, orient_rot, self.mirror_axis)
+        show_axis_feedback(pivot_loc, orient_rot, self.mirror_axis)
 
         for obj in list(context.selected_objects):
             try:
@@ -306,6 +234,5 @@ def register():
 
 
 def unregister():
-    MirrorVisualizer.stop()
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
