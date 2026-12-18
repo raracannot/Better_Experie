@@ -10,69 +10,82 @@ import mathutils
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
-SHADER = gpu.shader.from_builtin('UNIFORM_COLOR')
+# 延迟到首次使用时创建，避免后台模式导入阶段调用 GPU。
+SHADER = None
+FACE_OFFSET_SHADER = None
+BILLBOARD_SHADER = None
+_shaders_initialized = False
 
-# ==========================================
-# 自定义面偏移着色器 (用于动态法线偏移)
-# ==========================================
-face_shader_info = gpu.types.GPUShaderCreateInfo()
-face_shader_info.push_constant('MAT4', "ModelViewProjMatrix")
-face_shader_info.push_constant('VEC4', "color")
-face_shader_info.push_constant('FLOAT', "offset_amount")
 
-face_shader_info.vertex_in(0, 'VEC3', "pos")
-face_shader_info.vertex_in(1, 'VEC3', "normal")
-face_shader_info.fragment_out(0, 'VEC4', "fragColor")
+def _ensure_shaders():
+    global SHADER, FACE_OFFSET_SHADER, BILLBOARD_SHADER, _shaders_initialized
+    if _shaders_initialized:
+        return
 
-face_shader_info.vertex_source('''
-    void main() {
-        // 在 GPU 端实时沿法线方向偏移顶点
-        vec3 offset_pos = pos + normal * offset_amount;
-        gl_Position = ModelViewProjMatrix * vec4(offset_pos, 1.0);
-    }
-''')
-face_shader_info.fragment_source('''
-    void main() {
-        fragColor = color;
-    }
-''')
-FACE_OFFSET_SHADER = gpu.shader.create_from_info(face_shader_info)
+    SHADER = gpu.shader.from_builtin('UNIFORM_COLOR')
 
-# ==========================================
-# 自定义广告牌(Billboard)圆片着色器
-# ==========================================
-shader_info = gpu.types.GPUShaderCreateInfo()
-shader_info.push_constant('MAT4', "ModelViewProjMatrix")
-shader_info.push_constant('VEC2', "viewportSize")
-shader_info.push_constant('FLOAT', "pointSize")
-shader_info.push_constant('VEC4', "color")
+    # ==========================================
+    # 自定义面偏移着色器 (用于动态法线偏移)
+    # ==========================================
+    face_shader_info = gpu.types.GPUShaderCreateInfo()
+    face_shader_info.push_constant('MAT4', "ModelViewProjMatrix")
+    face_shader_info.push_constant('VEC4', "color")
+    face_shader_info.push_constant('FLOAT', "offset_amount")
 
-shader_info.vertex_in(0, 'VEC3', "center")
-shader_info.vertex_in(1, 'VEC2', "offset")
+    face_shader_info.vertex_in(0, 'VEC3', "pos")
+    face_shader_info.vertex_in(1, 'VEC3', "normal")
+    face_shader_info.fragment_out(0, 'VEC4', "fragColor")
 
-iface = gpu.types.GPUStageInterfaceInfo("billboard_iface")
-iface.smooth('VEC2', "v_uv")
-shader_info.vertex_out(iface)
+    face_shader_info.vertex_source('''
+        void main() {
+            // 在 GPU 端实时沿法线方向偏移顶点
+            vec3 offset_pos = pos + normal * offset_amount;
+            gl_Position = ModelViewProjMatrix * vec4(offset_pos, 1.0);
+        }
+    ''')
+    face_shader_info.fragment_source('''
+        void main() {
+            fragColor = color;
+        }
+    ''')
+    FACE_OFFSET_SHADER = gpu.shader.create_from_info(face_shader_info)
 
-shader_info.fragment_out(0, 'VEC4', "fragColor")
+    # ==========================================
+    # 自定义广告牌(Billboard)圆片着色器
+    # ==========================================
+    shader_info = gpu.types.GPUShaderCreateInfo()
+    shader_info.push_constant('MAT4', "ModelViewProjMatrix")
+    shader_info.push_constant('VEC2', "viewportSize")
+    shader_info.push_constant('FLOAT', "pointSize")
+    shader_info.push_constant('VEC4', "color")
 
-shader_info.vertex_source('''
-    void main() {
-        v_uv = offset;
-        vec4 clip_pos = ModelViewProjMatrix * vec4(center, 1.0);
-        vec2 ndc_offset = (offset * pointSize * 2.0) / viewportSize;
-        clip_pos.xy += ndc_offset * clip_pos.w;
-        gl_Position = clip_pos;
-    }
-''')
-shader_info.fragment_source('''
-    void main() {
-        if (length(v_uv) > 1.0) discard;
-        fragColor = color;
-    }
-''')
+    shader_info.vertex_in(0, 'VEC3', "center")
+    shader_info.vertex_in(1, 'VEC2', "offset")
 
-BILLBOARD_SHADER = gpu.shader.create_from_info(shader_info)
+    iface = gpu.types.GPUStageInterfaceInfo("billboard_iface")
+    iface.smooth('VEC2', "v_uv")
+    shader_info.vertex_out(iface)
+
+    shader_info.fragment_out(0, 'VEC4', "fragColor")
+
+    shader_info.vertex_source('''
+        void main() {
+            v_uv = offset;
+            vec4 clip_pos = ModelViewProjMatrix * vec4(center, 1.0);
+            vec2 ndc_offset = (offset * pointSize * 2.0) / viewportSize;
+            clip_pos.xy += ndc_offset * clip_pos.w;
+            gl_Position = clip_pos;
+        }
+    ''')
+    shader_info.fragment_source('''
+        void main() {
+            if (length(v_uv) > 1.0) discard;
+            fragColor = color;
+        }
+    ''')
+
+    BILLBOARD_SHADER = gpu.shader.create_from_info(shader_info)
+    _shaders_initialized = True
 
 # ==========================================
 # 属性更新回调函数
@@ -243,6 +256,7 @@ class TopologyHUDManager:
 
     # === 使用 Numpy 瞬间完成顶点展开 ===
     def _make_billboard_batch(self, points):
+        _ensure_shaders()
         if not points: return None
         n = len(points)
         
@@ -280,6 +294,7 @@ class TopologyHUDManager:
         self.batch_poles = self._make_billboard_batch(self.pts_poles)
 
     def recalc_flipped_normals(self, context):
+        _ensure_shaders()
         settings = context.scene.better_experie_topology_hud_props
         thr = settings.thr_flipped_normals
         
@@ -300,6 +315,7 @@ class TopologyHUDManager:
             self.batch_flipped_normals = None
 
     def recalc_nonplanar_quads(self, context):
+        _ensure_shaders()
         if self._np_quad_angles is None:
             return
         settings = context.scene.better_experie_topology_hud_props
@@ -318,6 +334,7 @@ class TopologyHUDManager:
             self.batch_nonplanar_quads = None
 
     def update_cache(self, context):
+        _ensure_shaders()
         obj = context.active_object
         if not obj or obj.type != 'MESH': return
 
@@ -577,6 +594,7 @@ hud_manager = TopologyHUDManager()
 def draw_callback_3d(manager, context):
     
     if not manager.is_running: return
+    _ensure_shaders()
     if not context.space_data.overlay.show_overlays: return
     edge_width = 4.0
     

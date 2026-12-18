@@ -17,8 +17,22 @@ class BetterExperie_OT_SeparateEdgesToCurve(bpy.types.Operator):
             and context.mode == 'EDIT_MESH'
         )
 
+    def _restore_original_edit(self, context, original_obj, select_mode):
+        """回到原网格的编辑模式，便于继续选择下一组边。"""
+        if context.mode != 'OBJECT':
+            try:
+                bpy.ops.object.mode_set(mode='OBJECT')
+            except Exception:
+                pass
+        bpy.ops.object.select_all(action='DESELECT')
+        original_obj.select_set(True)
+        context.view_layer.objects.active = original_obj
+        context.tool_settings.mesh_select_mode = select_mode
+        bpy.ops.object.mode_set(mode='EDIT')
+
     def execute(self, context):
         original_obj = context.active_object
+        select_mode = tuple(context.tool_settings.mesh_select_mode)
 
         try:
             bpy.ops.mesh.duplicate()
@@ -37,15 +51,17 @@ class BetterExperie_OT_SeparateEdgesToCurve(bpy.types.Operator):
                 context.view_layer.objects.active = new_obj
                 bpy.ops.object.convert(target='CURVE')
                 self.report({'INFO'}, "已分离并转换为曲线")
+                self._restore_original_edit(context, original_obj, select_mode)
             else:
                 self.report({'WARNING'}, "未找到分离的对象，请确保选中了边线")
-                bpy.ops.object.select_all(action='DESELECT')
-                original_obj.select_set(True)
-                context.view_layer.objects.active = original_obj
-                bpy.ops.object.mode_set(mode='EDIT')
+                self._restore_original_edit(context, original_obj, select_mode)
 
         except Exception as e:
             self.report({'ERROR'}, f"发生错误: {str(e)}")
+            try:
+                self._restore_original_edit(context, original_obj, select_mode)
+            except Exception:
+                pass
             return {'CANCELLED'}
 
         return {'FINISHED'}

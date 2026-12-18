@@ -23,14 +23,13 @@ from ..ops.view3d.view3d_origin_cursor import (
     CursorToWorld,
     MoveEditToCursor,
     MoveEditToOrigin,
-    MoveToCursor,
     OriginToActive,
     OriginToBBox,
     OriginToCenter,
     OriginToCursor,
     OriginToParent,
     OriginToWorld,
-    RotateToCursor,
+    SnapToCursor,
 )
 
 # 「游标→所选」统一交给 Better_Experie 已有的游标工具
@@ -131,10 +130,14 @@ class BetterExperie_MT_OriginCursorPie(bpy.types.Menu):
             operator_checked(column, MoveEditToOrigin.bl_idname,
                              text="移动到原点", icon="OBJECT_ORIGIN")
         else:
-            operator_checked(column, MoveToCursor.bl_idname,
-                             text="移动→游标", icon="FORWARD")
-            operator_checked(column, RotateToCursor.bl_idname,
-                             text="旋转→游标", icon="FILE_REFRESH")
+            move_op = operator_checked(column, SnapToCursor.bl_idname,
+                                       text="移动→游标", icon="FORWARD")
+            move_op.align_location = True
+            move_op.align_rotation = False
+            rotate_op = operator_checked(column, SnapToCursor.bl_idname,
+                                         text="旋转→游标", icon="FILE_REFRESH")
+            rotate_op.align_location = False
+            rotate_op.align_rotation = True
 
         # 上（3）：空
         pie.separator()

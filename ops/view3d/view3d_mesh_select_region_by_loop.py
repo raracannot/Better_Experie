@@ -11,8 +11,14 @@ from bpy_extras import view3d_utils
 import random
 from ...utils.modal_border import add_modal_border, remove_modal_border
 
-# 新版本使用 'UNIFORM_COLOR'
-shader_3d = gpu.shader.from_builtin('UNIFORM_COLOR')
+# 延迟到首次使用时创建，避免后台模式导入阶段调用 GPU。
+shader_3d = None
+
+
+def _ensure_shader_3d():
+    global shader_3d
+    if shader_3d is None:
+        shader_3d = gpu.shader.from_builtin('UNIFORM_COLOR')
 
 def get_random_color():
     # 生成明亮且饱和的随机颜色
@@ -99,6 +105,7 @@ class BetterExperie_OT_SelectEnclosedRegions(bpy.types.Operator):
                 return {'CANCELLED'}
 
             # 3. 构建 GPU 绘制批次
+            _ensure_shader_3d()
             self.batches = []
             for region in self.regions:
                 coords = []
@@ -220,6 +227,7 @@ class BetterExperie_OT_SelectEnclosedRegions(bpy.types.Operator):
         bmesh.update_edit_mesh(self.obj.data)
 
     def draw_callback_3d(self, context):
+        _ensure_shader_3d()
         gpu.state.blend_set('ALPHA')
         gpu.state.depth_test_set('LESS_EQUAL')
         
@@ -286,4 +294,3 @@ def register():
 def unregister():
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-

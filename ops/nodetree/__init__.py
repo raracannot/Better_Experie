@@ -21,6 +21,7 @@ MODULE_NAMES = [
     "nodetree_color_curve_tools",
     "nodetree_minimap_preview",
     "nodetree_shader_light_preview",
+    "nodetree_group_color_tag",
 ]
 # 动态导入所有模块
 ops_module_list = [importlib.import_module(f".{name}", __package__) for name in MODULE_NAMES]

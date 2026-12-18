@@ -969,6 +969,32 @@ def _transform_curve_points(obj, local_delta: Matrix) -> bool:
     return touched
 
 
+def _transform_all_curve_points(obj, local_delta: Matrix) -> bool:
+    """变换曲线/曲面的全部控制点与手柄。
+
+    编辑模式下 Curve.transform() 不会修改当前编辑会话的控制点，
+    换原点时需要手动搬运全部几何，不能只处理选中的元素。
+    """
+    touched = False
+    for spline in obj.data.splines:
+        for point in spline.points:
+            co = point.co.copy()
+            moved = local_delta @ Vector((co.x, co.y, co.z))
+            point.co = Vector((moved.x, moved.y, moved.z, co.w))
+            touched = True
+
+        for bp in spline.bezier_points:
+            bp.co = local_delta @ bp.co
+            bp.handle_left = local_delta @ bp.handle_left
+            bp.handle_right = local_delta @ bp.handle_right
+            touched = True
+
+    if touched:
+        obj.data.update_tag()
+        obj.update_tag(refresh={"OBJECT", "DATA"})
+    return touched
+
+
 def _transform_bones(obj, local_delta: Matrix) -> bool:
     """编辑骨架：按选择状态分派。
 
@@ -1143,6 +1169,9 @@ def transform_mesh(context, obj, delta: Matrix):
 
 @register_type("CURVE")
 def transform_curve(context, obj, delta: Matrix):
+    if context.mode in {"EDIT_CURVE", "EDIT_SURFACE"}:
+        _transform_all_curve_points(obj, delta)
+        return
     _data_transform(obj, delta)
 
 

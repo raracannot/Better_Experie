@@ -466,23 +466,21 @@ class CursorToBBox(CursorAction):
 # 底部：变换物体
 # ===========================================================================
 
-class MoveToCursor(ObjectAction):
-    bl_idname = "better_experie.move_to_cursor"
-    bl_label = "移动选中项到游标"
-    bl_description = "把所选物体的位置移到游标（几何跟着物体走）"
+class SnapToCursor(ObjectAction):
+    bl_idname = "better_experie.snap_to_cursor"
+    bl_label = "对齐选中项到游标"
+    bl_description = "把所选物体的位置和/或旋转对齐到游标"
+
+    align_location: bpy.props.BoolProperty(
+        name="对齐位置", default=True, description="把所选物体的位置对齐到游标")
+    align_rotation: bpy.props.BoolProperty(
+        name="对齐旋转", default=True, description="把所选物体的旋转对齐到游标")
 
     def get_shared_pose(self, context):
-        return Pose(loc=context.scene.cursor.location.copy())
-
-
-class RotateToCursor(ObjectAction):
-    bl_idname = "better_experie.rotate_to_cursor"
-    bl_label = "对齐选中项旋转到游标"
-    bl_description = "把所选物体的旋转对齐到游标（绕各自原点旋转）"
-
-    def get_shared_pose(self, context):
+        loc = context.scene.cursor.location.copy() if self.align_location else None
         # 用 cursor.matrix 取旋转：cursor 的 euler / quaternion 是两套独立存储
-        return Pose(quat=context.scene.cursor.matrix.to_quaternion())
+        quat = context.scene.cursor.matrix.to_quaternion() if self.align_rotation else None
+        return Pose(loc=loc, quat=quat)
 
 
 # ===========================================================================
@@ -609,8 +607,7 @@ class_tuples = (
     CursorToParent,
     CursorToCenter,
     CursorToBBox,
-    MoveToCursor,
-    RotateToCursor,
+    SnapToCursor,
     CursorToCircle,
     MoveEditToCursor,
     MoveEditToOrigin,

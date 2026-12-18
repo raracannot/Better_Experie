@@ -62,6 +62,7 @@ MODULE_NAMES = [
     "view3d_mesh_custom_falloff",
     "view3d_camera_flatten_view",
     "view3d_camera_mirror_view",
+    "view3d_curve_spline_tools",
 ]
 # 动态导入所有模块
 ops_module_list = [importlib.import_module(f".{name}", __package__) for name in MODULE_NAMES]

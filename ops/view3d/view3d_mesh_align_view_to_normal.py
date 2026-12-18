@@ -12,6 +12,8 @@ from ...utils.modal_border import add_modal_border, remove_modal_border
 CIRCLE_SEGMENTS = 32
 PIXEL_RADIUS = 30
 
+_last_apply_state = None
+
 
 def _make_circle_basis(normal):
     ref = Vector((0, 0, 1))
@@ -89,11 +91,23 @@ class BetterExperie_OT_AlignViewToNormal(bpy.types.Operator):
     bl_idname = "better_experie.align_view_to_normal"
     bl_label = "对齐视图到面法线"
     bl_description = "悬停鼠标于网格面上预览法线方向，左键应用将视图正交对齐到该面"
-    bl_options = {'REGISTER'}
+    bl_options = {'REGISTER', 'UNDO'}
+
+    cursor_position: bpy.props.EnumProperty(
+        name="游标位置",
+        description="视图对齐时如何处理 3D 游标的位置和朝向",
+        items=[
+            ('NONE', "不变换游标", "保持 3D 游标的位置和旋转不变"),
+            ('HIT_POINT', "移到命中点", "把 3D 游标移到射线命中的表面点，并对齐面法线"),
+            ('FACE_CENTER', "移到命中面中心", "把 3D 游标移到命中面的中心，并对齐面法线"),
+        ],
+        default='HIT_POINT',
+    )
 
     _draw_handle = None
     _hit_location = None
     _hit_normal = None
+    _hit_face_center = None
     _region = None
     _rv3d = None
 
@@ -115,8 +129,16 @@ class BetterExperie_OT_AlignViewToNormal(bpy.types.Operator):
         )
 
         if result and obj.type == 'MESH':
-            return location, normal
-        return None, None
+            face_center = location.copy()
+            try:
+                eval_obj = obj.evaluated_get(depsgraph)
+                polygons = eval_obj.data.polygons
+                if 0 <= index < len(polygons):
+                    face_center = matrix @ polygons[index].center
+            except Exception:
+                pass
+            return location, normal, face_center
+        return None, None, None
 
     def _start_draw(self):
         if self._draw_handle is not None:
@@ -141,6 +163,78 @@ class BetterExperie_OT_AlignViewToNormal(bpy.types.Operator):
         world_radius = _pixel_to_world_radius(self._region, self._rv3d, self._hit_location, PIXEL_RADIUS)
         _draw_circle_gpu(self._hit_location, self._hit_normal, world_radius)
 
+    def _capture_apply_state(self, context):
+        rv3d = context.space_data.region_3d
+        hit_location = self._hit_location.copy()
+        normal = self._hit_normal.normalized()
+        face_center = (
+            self._hit_face_center.copy()
+            if self._hit_face_center is not None
+            else hit_location.copy()
+        )
+
+        view_rot = (-normal).to_track_quat('-Z', 'Y')
+        view_right = view_rot @ Vector((1, 0, 0))
+        z = -normal
+        x = view_right - view_right.dot(z) * z
+        if x.length < 0.0001:
+            helper = Vector((1, 0, 0))
+            x = helper - helper.dot(z) * z
+        x.normalize()
+        y = z.cross(x)
+        rot_mat = Matrix((x, y, z)).transposed().to_4x4()
+
+        camera_name = None
+        camera_location = None
+        cam = context.scene.camera
+        if rv3d.view_perspective == 'CAMERA' and cam is not None:
+            camera_name = cam.name
+            camera_location = hit_location + normal * rv3d.view_distance
+
+        return {
+            "hit_location": hit_location,
+            "face_center": face_center,
+            "view_rotation": view_rot,
+            "cursor_rotation_euler": rot_mat.to_euler('XYZ'),
+            "original_cursor": context.scene.cursor.matrix.copy(),
+            "camera_name": camera_name,
+            "camera_location": camera_location,
+        }
+
+    def _apply_apply_state(self, context, state, cursor_position):
+        rv3d = context.space_data.region_3d
+        rv3d.view_rotation = state["view_rotation"].copy()
+        rv3d.view_perspective = 'ORTHO'
+        rv3d.view_location = state["hit_location"].copy()
+
+        camera_name = state["camera_name"]
+        camera_location = state["camera_location"]
+        if camera_name and camera_location is not None:
+            cam = bpy.data.objects.get(camera_name)
+            if cam is not None:
+                cam.rotation_euler = state["view_rotation"].to_euler()
+                cam.location = camera_location.copy()
+
+        cursor = context.scene.cursor
+        cursor.matrix = state["original_cursor"].copy()
+        if cursor_position == 'NONE':
+            return
+
+        if cursor_position == 'FACE_CENTER':
+            cursor.location = state["face_center"].copy()
+        else:
+            cursor.location = state["hit_location"].copy()
+        cursor.rotation_euler = state["cursor_rotation_euler"].copy()
+
+    def execute(self, context):
+        if _last_apply_state is None:
+            self.report({'WARNING'}, "没有可重复的视图对齐结果")
+            return {'CANCELLED'}
+        if context.area is None or context.area.type != 'VIEW_3D':
+            return {'CANCELLED'}
+        self._apply_apply_state(context, _last_apply_state, self.cursor_position)
+        return {'FINISHED'}
+
     def invoke(self, context, event):
         try:
             if context.area.type != 'VIEW_3D':
@@ -149,6 +243,7 @@ class BetterExperie_OT_AlignViewToNormal(bpy.types.Operator):
 
             self._hit_location = None
             self._hit_normal = None
+            self._hit_face_center = None
             self._region = context.region
             self._rv3d = context.space_data.region_3d
             self._start_draw()
@@ -167,6 +262,7 @@ class BetterExperie_OT_AlignViewToNormal(bpy.types.Operator):
             return {'CANCELLED'}
 
     def modal(self, context, event):
+        global _last_apply_state
         try:
             if event.type in {'RIGHTMOUSE', 'ESC'} and event.value == 'PRESS':
                 self._cleanup(context)
@@ -174,31 +270,9 @@ class BetterExperie_OT_AlignViewToNormal(bpy.types.Operator):
 
             if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
                 if self._hit_normal is not None and self._hit_location is not None:
-                    rv3d = context.space_data.region_3d
-                    was_camera_view = (rv3d.view_perspective == 'CAMERA')
-                    cam = context.scene.camera
-
-                    view_rot = (-self._hit_normal).to_track_quat('-Z', 'Y')
-                    rv3d.view_rotation = view_rot
-                    rv3d.view_perspective = 'ORTHO'
-                    rv3d.view_location = self._hit_location
-
-                    # 游标移至命中点 + 对齐旋转（取对齐后的视口方向）
-                    context.scene.cursor.location = self._hit_location
-                    normal = self._hit_normal.normalized()
-                    view_right = view_rot @ Vector((1, 0, 0))
-                    z = -normal
-                    x = view_right - view_right.dot(z) * z
-                    if x.length < 0.0001:
-                        x = Vector((1, 0, 0)) - Vector((1, 0, 0)).dot(z) * z
-                    x.normalize()
-                    y = z.cross(x)
-                    rot_mat = Matrix((x, y, z)).transposed().to_4x4()
-                    context.scene.cursor.rotation_euler = rot_mat.to_euler('XYZ')
-
-                    if was_camera_view and cam:
-                        cam.rotation_euler = view_rot.to_euler()
-                        cam.location = self._hit_location + self._hit_normal * rv3d.view_distance
+                    state = self._capture_apply_state(context)
+                    _last_apply_state = state
+                    self._apply_apply_state(context, state, self.cursor_position)
                     self._cleanup(context)
                     self.report({'INFO'}, "视图已对齐到面法线")
                     return {'FINISHED'}
@@ -206,10 +280,11 @@ class BetterExperie_OT_AlignViewToNormal(bpy.types.Operator):
             if event.type == 'MOUSEMOVE':
                 self._region = context.region
                 self._rv3d = context.space_data.region_3d
-                loc, norm = self._raycast(context, event)
+                loc, norm, face_center = self._raycast(context, event)
                 if norm is not None:
                     self._hit_location = loc
                     self._hit_normal = norm
+                    self._hit_face_center = face_center
                     context.area.tag_redraw()
 
             return {'RUNNING_MODAL'}
@@ -226,19 +301,10 @@ class BetterExperie_OT_AlignViewToNormal(bpy.types.Operator):
         remove_modal_border(self)
         try:
             context.window.cursor_set('DEFAULT')
+            context.workspace.status_text_set(None)
+            context.area.tag_redraw()
         except Exception:
             pass
-        try:
-            if context and context.workspace:
-                context.workspace.status_text_set(None)
-        except Exception:
-            pass
-        try:
-            if context and context.area:
-                context.area.tag_redraw()
-        except Exception:
-            pass
-
 
 
 classes = (

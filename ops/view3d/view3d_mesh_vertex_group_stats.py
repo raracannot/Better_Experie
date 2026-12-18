@@ -68,20 +68,13 @@ def _cleanup_on_load(dummy):
     _stats_cache.clear()
 
 
-def _find_rv3d():
-    for window in bpy.context.window_manager.windows:
-        for area in window.screen.areas:
-            if area.type == 'VIEW_3D':
-                return area.spaces.active.region_3d
-    return None
-
-
 def _draw_callback_px():
     coords_np = _preview_state.get("coords_np")
     if coords_np is None or _preview_state["alpha"] <= 0:
         return
 
-    rv3d = _find_rv3d()
+    # 用当前正在绘制的视口的 region_data，多视口 / 四视图下各自按自己的相机计算。
+    rv3d = getattr(bpy.context, "region_data", None)
     if not rv3d:
         return
 

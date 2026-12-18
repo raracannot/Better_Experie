@@ -26,6 +26,8 @@ TEMP_DIR = Path(tempfile.gettempdir()) / "better_experie_light_preview"
 TEMP_HOLD_SECONDS = 3.0
 TEMP_FADE_SECONDS = 1.0
 TIMER_INTERVAL = 0.03
+LIGHT_HIGHLIGHT_COLOR = (1.0, 0.5, 0.0)
+LIGHT_HIGHLIGHT_SECONDS = 1.0
 
 # 常驻显示的灯光物体（仅记录 object.name，避免持有失效引用）
 _persistent_objects = set()
@@ -33,6 +35,17 @@ _persistent_objects = set()
 _temp_entries = {}
 _draw_handler = None
 _shader = None
+
+# 高亮：灯光数据名称 -> 原色
+_highlight_state = {"end": 0.0, "original": {}}
+
+# 灯光独显状态（仅存于 Python 内存，按对象名记录）
+_light_isolate_state = {
+    "active": False,
+    "current": "",
+    "lights": [],
+    "collections": [],
+}
 
 
 def ensure_temp_dir():
@@ -63,6 +76,72 @@ def _tag_redraw_all_3dviews():
         for area in window.screen.areas:
             if area.type == "VIEW_3D":
                 area.tag_redraw()
+
+
+def _pause_3dviews_for_preview():
+    """预览渲染期间暂停所有正在渲染的 3D 视口，返回本次实际被暂停的 region_3d 列表。"""
+    paused_views = []
+    seen = set()
+    for window in bpy.context.window_manager.windows:
+        if not window.screen:
+            continue
+        for area in window.screen.areas:
+            if area.type != "VIEW_3D":
+                continue
+            space = area.spaces.active
+            if space is None or space.type != "VIEW_3D":
+                continue
+            for region_3d in [space.region_3d, *space.region_quadviews]:
+                if region_3d is None:
+                    continue
+                pointer = region_3d.as_pointer()
+                if pointer in seen:
+                    continue
+                seen.add(pointer)
+                # pause_render 是 Blender 5.3+ 属性；旧版本或当前引擎不支持暂停时跳过。
+                if not getattr(region_3d, "support_pause_render", False):
+                    continue
+                try:
+                    if region_3d.pause_render:
+                        continue
+                    paused_views.append(region_3d)
+                    region_3d.pause_render = True
+                except Exception:
+                    traceback.print_exc()
+    return paused_views
+
+
+def _restore_3dviews_pause(paused_views):
+    """恢复预览渲染前各 3D 视口的暂停状态（原本已暂停的视口不会被解除暂停）。"""
+    for region_3d in reversed(paused_views):
+        try:
+            region_3d.pause_render = False
+        except Exception:
+            pass
+
+
+def _redraw_3dviews_after_session_init():
+    """新建临时 Scene 会重置现有视口的实时渲染引擎；重绘一次让它恢复，随后才能暂停。"""
+    try:
+        for window in bpy.context.window_manager.windows:
+            if not window.screen:
+                continue
+            for area in window.screen.areas:
+                if area.type != "VIEW_3D":
+                    continue
+                region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                if region is None:
+                    continue
+                with bpy.context.temp_override(
+                    window=window,
+                    screen=window.screen,
+                    area=area,
+                    region=region,
+                    space_data=area.spaces.active,
+                ):
+                    bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=1)
+    except Exception:
+        traceback.print_exc()
 
 
 class TexturePool:
@@ -285,9 +364,13 @@ def _build_previews(context, light_objects):
     failed_items = []
     render_session = None
     progress_started = False
+    paused_views = []
 
     try:
         render_session = PreviewRenderSession()
+        # 建好临时 Scene 后，现有视口的引擎已被重置；重绘恢复后再暂停视口。
+        _redraw_3dviews_after_session_init()
+        paused_views = _pause_3dviews_for_preview()
         context.window_manager.progress_begin(0, len(light_list))
         progress_started = True
         for index, light_obj in enumerate(light_list, start=1):
@@ -305,6 +388,7 @@ def _build_previews(context, light_objects):
                 pass
         if render_session is not None:
             render_session.close()
+        _restore_3dviews_pause(paused_views)
 
     return success_paths, failed_items
 
@@ -737,10 +821,311 @@ class BetterExperie_OT_ClearAreaLightPreview(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def get_selected_lights(context):
+    return [
+        obj for obj in context.selected_objects
+        if obj.type == "LIGHT" and obj.data
+    ]
+
+
+def _isolate_visible_lights(context):
+    """进入独显时可参与切换的灯光（当前可见），按到世界原点距离排序。"""
+    lights = []
+    for obj in context.scene.objects:
+        if obj.type != "LIGHT":
+            continue
+        try:
+            if obj.visible_get(view_layer=context.view_layer):
+                lights.append(obj)
+        except Exception:
+            pass
+    lights.sort(key=lambda obj: obj.location.length)
+    return lights
+
+
+def _isolate_snapshot(context, visible_names):
+    """按对象名记录场景中所有灯光的视口可见性快照，以及灯光所在集合的 hide_select。"""
+    state = _light_isolate_state
+    state["lights"] = []
+    state["collections"] = []
+    collections = {}
+    for obj in context.scene.objects:
+        if obj.type != "LIGHT":
+            continue
+        try:
+            hide_view = bool(obj.hide_get())
+        except Exception:
+            hide_view = False
+        state["lights"].append({
+            "name": obj.name,
+            "hide_viewport": bool(obj.hide_viewport),
+            "hide_select": bool(obj.hide_select),
+            "hide_view": hide_view,
+            "in_list": obj.name in visible_names,
+        })
+        for collection in obj.users_collection:
+            collections[collection.name] = bool(collection.hide_select)
+    state["collections"] = [
+        {"name": name, "hide_select": hide_select}
+        for name, hide_select in collections.items()
+    ]
+
+
+def _isolate_apply(context, show_names):
+    """独显 show_names 中的灯光，其余在列表里的灯光隐藏；非列表灯光不受影响。"""
+    scene = context.scene
+    state = _light_isolate_state
+    for item in state["collections"]:
+        collection = bpy.data.collections.get(item["name"])
+        if collection is not None:
+            try:
+                collection.hide_select = False
+            except Exception:
+                pass
+    for obj in scene.objects:
+        if obj.type == "LIGHT":
+            try:
+                obj.select_set(False)
+            except Exception:
+                pass
+    for item in state["lights"]:
+        if not item["in_list"]:
+            continue
+        obj = scene.objects.get(item["name"])
+        if obj is None or obj.type != "LIGHT":
+            continue
+        show = item["name"] in show_names
+        try:
+            obj.hide_viewport = not show
+            obj.hide_select = not show
+            obj.hide_set(not show)
+        except Exception:
+            pass
+    for obj in scene.objects:
+        if obj.type == "LIGHT" and obj.name in show_names:
+            try:
+                obj.select_set(True)
+            except Exception:
+                pass
+    current = scene.objects.get(state["current"])
+    if current is not None and current.type == "LIGHT":
+        context.view_layer.objects.active = current
+
+
+def _isolate_restore(context):
+    scene = context.scene
+    state = _light_isolate_state
+    for item in state["lights"]:
+        obj = scene.objects.get(item["name"])
+        if obj is None or obj.type != "LIGHT":
+            continue
+        try:
+            obj.hide_viewport = item["hide_viewport"]
+            obj.hide_select = item["hide_select"]
+            obj.hide_set(item["hide_view"])
+        except Exception:
+            pass
+    for item in state["collections"]:
+        collection = bpy.data.collections.get(item["name"])
+        if collection is not None:
+            try:
+                collection.hide_select = item["hide_select"]
+            except Exception:
+                pass
+    state["active"] = False
+    state["current"] = ""
+    state["lights"] = []
+    state["collections"] = []
+
+
+def _isolate_step(context, direction):
+    """在当前可见灯光排序表里前后切换；返回切换到的灯光，未处于独显模式时返回 None。"""
+    state = _light_isolate_state
+    if not state["active"]:
+        return None
+    lights = []
+    for item in state["lights"]:
+        if not item["in_list"]:
+            continue
+        obj = context.scene.objects.get(item["name"])
+        if obj is not None and obj.type == "LIGHT":
+            lights.append(obj)
+    lights.sort(key=lambda obj: obj.location.length)
+    if not lights:
+        return None
+    active = context.view_layer.objects.active
+    current_name = state["current"]
+    if active is not None and active.type == "LIGHT":
+        if any(obj.name == active.name for obj in lights):
+            current_name = active.name
+    index = next((i for i, obj in enumerate(lights) if obj.name == current_name), 0)
+    new_light = lights[(index + direction) % len(lights)]
+    state["current"] = new_light.name
+    _isolate_apply(context, {new_light.name})
+    return new_light
+
+
+class BetterExperie_OT_LightIsolateToggle(bpy.types.Operator):
+    bl_idname = "better_experie.light_isolate_toggle"
+    bl_label = "独显"
+    bl_description = "独显所有选中的灯光；再次点击退出并还原原来的视口可见性"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        state = _light_isolate_state
+        if state["active"]:
+            _isolate_restore(context)
+            return {'FINISHED'}
+
+        visible_lights = _isolate_visible_lights(context)
+        visible_names = {obj.name for obj in visible_lights}
+        selected = [
+            obj for obj in get_selected_lights(context)
+            if obj.name in visible_names
+        ]
+        if not selected:
+            self.report({'WARNING'}, "请先选择可见的灯光")
+            return {'CANCELLED'}
+
+        selected_names = {obj.name for obj in selected}
+        active = context.view_layer.objects.active
+        if active is not None and active.type == "LIGHT" and active.name in selected_names:
+            current_name = active.name
+        else:
+            current_name = next(
+                (obj.name for obj in visible_lights if obj.name in selected_names),
+                selected[0].name,
+            )
+
+        _isolate_snapshot(context, visible_names)
+        state["current"] = current_name
+        state["active"] = True
+        _isolate_apply(context, selected_names)
+        return {'FINISHED'}
+
+
+class BetterExperie_OT_LightIsolatePrevious(bpy.types.Operator):
+    bl_idname = "better_experie.light_isolate_previous"
+    bl_label = "上一个灯光"
+    bl_description = "切换到排序中的上一个灯光（进入单灯模式）"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        if _isolate_step(context, -1) is None:
+            self.report({'WARNING'}, "请先进入独显模式")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+class BetterExperie_OT_LightIsolateNext(bpy.types.Operator):
+    bl_idname = "better_experie.light_isolate_next"
+    bl_label = "下一个灯光"
+    bl_description = "切换到排序中的下一个灯光（进入单灯模式）"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        if _isolate_step(context, 1) is None:
+            self.report({'WARNING'}, "请先进入独显模式")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+def _restore_light_highlight():
+    state = _highlight_state
+    remaining = state["end"] - time.time()
+    if remaining > 0:
+        return remaining
+    for name, color in state["original"].items():
+        light_data = bpy.data.lights.get(name)
+        if light_data is not None:
+            try:
+                light_data.color = color
+            except Exception:
+                pass
+    state["original"].clear()
+    state["end"] = 0.0
+    _tag_redraw_all_3dviews()
+    return None
+
+
+class BetterExperie_OT_HighlightSelectedLights(bpy.types.Operator):
+    bl_idname = "better_experie.light_highlight"
+    bl_label = "高亮"
+    bl_description = "将选中的灯光临时高亮为橙色，1 秒后恢复原色"
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(get_selected_lights(context))
+
+    def execute(self, context):
+        lights = get_selected_lights(context)
+        if not lights:
+            self.report({'WARNING'}, "请先选择灯光")
+            return {'CANCELLED'}
+
+        state = _highlight_state
+        for obj in lights:
+            light_data = obj.data
+            if light_data is None:
+                continue
+            if light_data.name not in state["original"]:
+                state["original"][light_data.name] = tuple(light_data.color)
+            try:
+                light_data.color = LIGHT_HIGHLIGHT_COLOR
+            except Exception:
+                pass
+        state["end"] = time.time() + LIGHT_HIGHLIGHT_SECONDS
+        if not bpy.app.timers.is_registered(_restore_light_highlight):
+            bpy.app.timers.register(
+                _restore_light_highlight, first_interval=LIGHT_HIGHLIGHT_SECONDS
+            )
+        _tag_redraw_all_3dviews()
+        return {'FINISHED'}
+
+
+class BETTER_EXPERIE_PT_light_view(bpy.types.Panel):
+    bl_label = "视图"
+    bl_idname = "BETTER_EXPERIE_PT_light_view"
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = "data"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        engine = getattr(context, "engine", None)
+        return (engine in {'CYCLES', 'BLENDER_EEVEE', 'BLENDER_EEVEE_NEXT'}
+                and getattr(context, "light", None) is not None)
+
+    def draw(self, context):
+        layout = self.layout
+        row = layout.row(align=True)
+        row.operator("better_experie.temp_preview_area_light", text="预览", icon="RESTRICT_VIEW_OFF")
+        row.operator("better_experie.build_area_light_preview", text="", icon="FILE_REFRESH")
+        row.operator("better_experie.clear_area_light_preview", text="", icon="TRASH")
+        layout.separator()
+        row = layout.row(align=True)
+        if _light_isolate_state["active"]:
+            row.operator("better_experie.light_isolate_toggle", text="退出独显", icon="LOOP_BACK")
+        else:
+            row.operator("better_experie.light_isolate_toggle", text="独显", icon="ZOOM_ALL")
+        row.operator("better_experie.light_highlight", text="高亮", icon="LIGHT_SUN")
+        if _light_isolate_state["active"]:
+            row = layout.row(align=True)
+            row.operator("better_experie.light_isolate_previous", text="上一个灯光", icon="SORT_DESC")
+            row.operator("better_experie.light_isolate_next", text="下一个灯光", icon="SORT_ASC")
+
+
 classes = (
     BetterExperie_OT_TempPreviewAreaLight,
     BetterExperie_OT_BuildAreaLightPreview,
     BetterExperie_OT_ClearAreaLightPreview,
+    BetterExperie_OT_LightIsolateToggle,
+    BetterExperie_OT_LightIsolatePrevious,
+    BetterExperie_OT_LightIsolateNext,
+    BetterExperie_OT_HighlightSelectedLights,
+    BETTER_EXPERIE_PT_light_view,
 )
 
 

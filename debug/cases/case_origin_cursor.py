@@ -2,7 +2,7 @@
 """原点和游标饼菜单：注册完整性 + 关键操作符真跑一遍。
 
 这条用例只做三件事：
-1. 17 个操作符和饼菜单类都注册成功；
+1. 16 个操作符和饼菜单类都注册成功；
 2. 快捷键已注册但默认不启用（避免替用户抢占 Shift+S）；
 3. 「原点到几何中心」真跑一次，验证几何搬运与世界位置不变。
 """
@@ -14,7 +14,7 @@ EXPECTED_OPS = (
     "origin_to_center", "origin_to_bbox",
     "cursor_to_active", "cursor_to_world", "cursor_to_origin", "cursor_to_parent",
     "cursor_to_center", "cursor_to_bbox",
-    "move_to_cursor", "rotate_to_cursor",
+    "snap_to_cursor",
     "cursor_to_circle", "move_edit_to_cursor", "move_edit_to_origin",
 )
 
@@ -41,13 +41,13 @@ def _select(objs):
 def run(context):
     results = []
 
-    # 1) 17 个操作符都注册
+    # 1) 16 个操作符都注册
     missing = []
     for name in EXPECTED_OPS:
         op = getattr(getattr(bpy.ops, "better_experie", None), name, None)
         if op is None:
             missing.append(name)
-    results.append({"name": "origin_cursor：17 个操作符注册", "ok": not missing,
+    results.append({"name": "origin_cursor：16 个操作符注册", "ok": not missing,
                     "detail": f"缺失 {missing}"})
 
     # 2) 饼菜单类注册（Menu 注册后以 bl_idname 出现在 bpy.types.Menu 子类里）
